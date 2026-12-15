@@ -1,9 +1,10 @@
 ARG UBUNTU_VERSION=22.04
 # This needs to generally match the container host's environment.
+ARG MUSA_VERSION=rc4.3.0
 # Target the MUSA build image
-ARG BASE_MUSA_DEV_CONTAINER=registry.mthreads.com/mcconline/musa_sdk:5.2.0-devel-ubuntu${UBUNTU_VERSION}-s5000
+ARG BASE_MUSA_DEV_CONTAINER=docker.io/mthreads/musa:${MUSA_VERSION}-devel-ubuntu${UBUNTU_VERSION}-amd64
 
-ARG BASE_MUSA_RUN_CONTAINER=registry.mthreads.com/mcconline/musa_sdk:5.2.0-runtime-ubuntu${UBUNTU_VERSION}-s5000
+ARG BASE_MUSA_RUN_CONTAINER=docker.io/mthreads/musa:${MUSA_VERSION}-runtime-ubuntu${UBUNTU_VERSION}-amd64
 
 ARG BUILD_DATE=N/A
 ARG APP_VERSION=N/A
@@ -14,21 +15,13 @@ ARG NODE_VERSION=24
 FROM docker.io/node:$NODE_VERSION AS web
 
 ARG APP_VERSION
-# true builds the UI with sharing conversations to Hugging Face, as the llama-server images do
-ARG VITE_PUBLIC_HUGGING_FACE=false
 
-WORKDIR /app/ui/apps/chat
+WORKDIR /app/tools/ui
 
-COPY ui/apps/chat/package.json ui/apps/chat/package-lock.json ./
+COPY tools/ui/package.json tools/ui/package-lock.json ./
 RUN npm ci
 
-COPY ui/apps/chat/ ./
-# the app compiles Llama UI, Llama Voice, the harness and Llama Hugging Face from their sources next to it
-COPY ui/lib/ui/package.json /app/ui/lib/ui/package.json
-COPY ui/lib/ui/src/lib/ /app/ui/lib/ui/src/lib/
-COPY ui/lib/voice/src/ /app/ui/lib/voice/src/
-COPY ui/lib/harness/src/ /app/ui/lib/harness/src/
-COPY ui/lib/huggingface/src/ /app/ui/lib/huggingface/src/
+COPY tools/ui/ ./
 RUN LLAMA_BUILD_NUMBER="$APP_VERSION" npm run build
 
 FROM ${BASE_MUSA_DEV_CONTAINER} AS build
@@ -44,16 +37,13 @@ RUN apt-get update && \
     python3-pip \
     git \
     libssl-dev \
-    libgomp1 \
-    musa-mualg-5-2 \
-    musa-muthrust-5-2 \
-    libmthreads-compute
+    libgomp1
 
 WORKDIR /app
 
 COPY . .
 
-COPY --from=web /app/ui/apps/chat/dist ui/apps/chat/dist
+COPY --from=web /app/tools/ui/dist tools/ui/dist
 
 RUN if [ "${MUSA_DOCKER_ARCH}" != "default" ]; then \
         export CMAKE_ARGS="-DMUSA_ARCHITECTURES=${MUSA_DOCKER_ARCH}"; \
@@ -90,15 +80,12 @@ LABEL org.opencontainers.image.created=$BUILD_DATE \
       org.opencontainers.image.source=$IMAGE_SOURCE
 
 RUN apt-get update \
-    && apt-get install -y libgomp1 curl ffmpeg libmthreads-compute \
+    && apt-get install -y libgomp1 curl ffmpeg \
     && apt autoremove -y \
     && apt clean -y \
     && rm -rf /tmp/* /var/tmp/* \
     && find /var/cache/apt/archives /var/lib/apt/lists -not -name lock -type f -delete \
     && find /var/cache -type f -delete
-
-# The MUSA runtime image does not register its library directory
-RUN echo "/usr/local/musa/lib" > /etc/ld.so.conf.d/musa-runtime.conf && ldconfig
 
 COPY --from=build /app/lib/ /app
 
@@ -128,7 +115,7 @@ ENTRYPOINT ["/app/tools.sh"]
 ### Light, CLI only
 FROM base AS light
 
-COPY --from=build /app/full/llama /app/full/llama-cli /app/full/llama-completion /app/
+COPY --from=build /app/full/llama /app/full/llama-cli /app/full/llama-completion /app
 
 WORKDIR /app
 
@@ -138,9 +125,8 @@ ENTRYPOINT [ "/app/llama-cli" ]
 FROM base AS server
 
 ENV LLAMA_ARG_HOST=0.0.0.0
-ENV LLAMA_ARG_PORT=8080
 
-COPY --from=build /app/full/llama /app/full/llama-server /app/
+COPY --from=build /app/full/llama /app/full/llama-server /app
 
 WORKDIR /app
 
